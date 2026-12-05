@@ -22,6 +22,10 @@ class StorageError(Exception):
     """An operation failed with a message suitable for the user."""
 
 
+class _MissingTableError(StorageError):
+    """A requested Supabase table is unavailable."""
+
+
 def storage_config():
     """Read settings from environment variables or Streamlit secrets."""
     url = os.getenv("SUPABASE_URL")
@@ -93,6 +97,16 @@ def _icon(value):
     if not isinstance(value, str) or not 1 <= len(value) <= 24:
         raise StorageError("Scegli un’icona valida.")
     return value
+
+
+def _balance_preferences(hidden=False, account_ids=None):
+    if not isinstance(hidden, bool):
+        raise StorageError("Scegli se mostrare il saldo.")
+    if account_ids is not None:
+        if not isinstance(account_ids, list) or not all(isinstance(value, str) for value in account_ids):
+            raise StorageError("Scegli i conti da includere nel saldo.")
+        account_ids = list(dict.fromkeys(account_ids))
+    return {"hidden": hidden, "account_ids": account_ids}
 
 
 class Store:
@@ -199,7 +213,15 @@ class DemoStore(Store):
     def __init__(self, today=None):
         self.email = None
         self._data = {name: {} for name in ("accounts", "categories", "transactions", "budgets", "category_budgets")}
+        self._balance_preferences = _balance_preferences()
         self._seed(today or date.today())
+
+    def balance_preferences(self):
+        return _balance_preferences(**self._balance_preferences)
+
+    def save_balance_preferences(self, hidden, account_ids):
+        self._balance_preferences = _balance_preferences(hidden, account_ids)
+        return self.balance_preferences()
 
     def ensure_defaults(self):
         # The demo is seeded once so deleted sample rows stay deleted.
@@ -376,6 +398,8 @@ class SupabaseStore(Store):
         self._user_id = None
         self.email = None
         self._initialized = False
+        self._balance_preferences_available = True
+        self._session_balance_preferences = _balance_preferences()
 
     def sign_in(self, email, password):
         try:
@@ -422,6 +446,8 @@ class SupabaseStore(Store):
         user_id = str(user.id) if user else None
         if user_id != self._user_id:
             self._initialized = False
+            self._balance_preferences_available = True
+            self._session_balance_preferences = _balance_preferences()
         self._user_id = user_id
         self.email = user.email if user else None
         return user is not None
@@ -439,6 +465,36 @@ class SupabaseStore(Store):
             self.refresh()
             self._execute(self._client.rpc("flow_initialize"))
             self._initialized = True
+
+    def balance_preferences(self):
+        query = self._table("balance_preferences").select("hidden,account_ids")
+        rows = self._balance_preference_rows(query.eq("user_id", self._user_id))
+        if rows is None:
+            return _balance_preferences(**self._session_balance_preferences)
+        return _balance_preferences(**rows[0]) if rows else _balance_preferences()
+
+    def save_balance_preferences(self, hidden, account_ids):
+        preferences = _balance_preferences(hidden, account_ids)
+        table = self._table("balance_preferences")
+        payload = {"user_id": self._user_id, **preferences}
+        query = table.upsert(payload, on_conflict="user_id").select("hidden,account_ids")
+        rows = self._balance_preference_rows(query)
+        if rows is None:
+            self._session_balance_preferences = preferences
+            return _balance_preferences(**preferences)
+        if not rows:
+            raise StorageError("Il salvataggio delle preferenze del saldo non è riuscito.")
+        return _balance_preferences(**rows[0])
+
+    def _balance_preference_rows(self, query):
+        if not self._balance_preferences_available:
+            return None
+        try:
+            return self._execute(query)
+        except _MissingTableError:
+            # Keep these preferences usable while an older project awaits its schema update.
+            self._balance_preferences_available = False
+            return None
 
     def _table(self, table):
         self.refresh()
@@ -461,7 +517,9 @@ class SupabaseStore(Store):
                     "flow_allocation_above_budget": "L’assegnazione supera il budget mensile disponibile.",
                 }
                 raise StorageError(budget_messages.get(message, "I dati inseriti non sono validi.")) from error
-            if code in {"42P01", "PGRST202", "PGRST205"}:
+            if code in {"42P01", "PGRST205"}:
+                raise _MissingTableError("Lo schema di Flow non è ancora installato su Supabase.") from error
+            if code == "PGRST202":
                 raise StorageError("Lo schema di Flow non è ancora installato su Supabase.") from error
             if code in {"PGRST301", "PGRST303", "42501"}:
                 raise StorageError("Verifica l’accesso e la configurazione di Supabase.") from error
