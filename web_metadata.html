@@ -1,0 +1,19 @@
+<script>
+  (() => {
+    const assets = new URL("app/static/", window.location.href);
+
+    function link(rel, path, sizes) {
+      let element = document.head.querySelector(`link[rel="${rel}"]`);
+      if (!element) {
+        element = document.createElement("link");
+        element.rel = rel;
+        document.head.appendChild(element);
+      }
+      element.href = new URL(path, assets).href;
+      if (sizes) element.setAttribute("sizes", sizes);
+    }
+
+    link("apple-touch-icon", "flow-touch.png", "180x180");
+    link("manifest", "manifest.json");
+  })();
+</script>
