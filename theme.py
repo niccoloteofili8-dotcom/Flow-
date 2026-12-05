@@ -354,6 +354,14 @@ _THEME = """
     font: 470 .82rem/1.35 var(--flow-font);
 }
 
+.flow-hidden-amount {
+    letter-spacing: .12em;
+}
+
+.st-key-flow_balance_controls {
+    margin-top: -.25rem;
+}
+
 .flow-stat {
     min-width: 0;
     border-radius: 1rem;
