@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 from html import escape
+from pathlib import Path
 from zoneinfo import ZoneInfo
 import csv
 import io
@@ -14,7 +15,12 @@ from storage import DemoStore, MAX_CENTS, StorageError, SupabaseStore, storage_c
 from theme import apply_theme, icon
 
 
-st.set_page_config(page_title="Flow 💚 | Finanze personali", page_icon="💚", layout="wide")
+APP_DIR = Path(__file__).resolve().parent
+st.set_page_config(
+    page_title="Flow 💚 | Finanze personali",
+    page_icon=str(APP_DIR / "static" / "flow-icon-192.png"),
+    layout="wide",
+)
 apply_theme()
 logger = logging.getLogger(__name__)
 
@@ -297,18 +303,58 @@ def balances(data):
     return totals
 
 
-def overview_hero(data, income, expense):
-    amount = sum(balances(data).values())
-    total_accounts = len(data["accounts"])
-    account_label = "conto" if total_accounts == 1 else "conti"
+@st.dialog("Conti inclusi nel saldo")
+def balance_accounts_dialog(store, accounts, preferences):
+    saved_ids = preferences["account_ids"]
+    all_accounts = st.checkbox("Includi tutti i conti", value=saved_ids is None)
+    if all_accounts:
+        chosen = None
+        st.caption("I nuovi conti entreranno nel saldo automaticamente.")
+    else:
+        selected = set(accounts if saved_ids is None else saved_ids)
+        chosen = st.multiselect(
+            "Conti da includere", list(accounts),
+            default=[key for key in accounts if key in selected],
+            format_func=lambda key: accounts[key]["name"],
+            placeholder="Scegli i conti",
+        )
+    if st.button("Salva selezione", type="primary"):
+        ok, _ = safe_action(store.save_balance_preferences, preferences["hidden"], chosen)
+        if ok:
+            show_notice("Conti inclusi aggiornati")
+
+
+def overview_hero(store, data, preferences, income, expense):
+    saved_ids = preferences["account_ids"]
+    accounts = data["accounts"]
+    selected_ids = list(accounts) if saved_ids is None else [key for key in saved_ids if key in accounts]
+    included_count = len(selected_ids)
+    if preferences["hidden"]:
+        amount_label = '<span class="flow-hidden-amount" aria-label="Saldo nascosto" role="img">••••••</span>'
+    else:
+        totals = balances(data)
+        amount_label = money(sum(totals[key] for key in selected_ids))
+    account_label = "1 conto incluso" if included_count == 1 else f"{included_count} conti inclusi"
     st.html(f'''
         <div class="flow-hero">
             <span class="flow-hero-art" aria-hidden="true"></span>
             <div class="flow-hero-label">{icon("account_balance_wallet")} Saldo complessivo</div>
-            <div class="flow-hero-value">{money(amount)}</div>
-            <div class="flow-hero-meta">Disponibile su {total_accounts} {account_label}</div>
+            <div class="flow-hero-value">{amount_label}</div>
+            <div class="flow-hero-meta">{account_label}</div>
         </div>
     ''')
+    with st.container(horizontal=True, horizontal_alignment="right", key="flow_balance_controls"):
+        hidden = preferences["hidden"]
+        if st.button(
+            "Mostra saldo" if hidden else "Nascondi saldo",
+            icon=":material/visibility:" if hidden else ":material/visibility_off:",
+            key="flow_toggle_balance",
+        ):
+            ok, _ = safe_action(store.save_balance_preferences, not hidden, saved_ids)
+            if ok:
+                st.rerun()
+        if st.button("Conti inclusi", icon=":material/tune:", key="flow_balance_accounts"):
+            balance_accounts_dialog(store, accounts, preferences)
     for column, label, value, tone, name in zip(
         st.columns(3), ["Entrate", "Uscite", "Flusso netto"], [income, expense, income - expense],
         ["positive", "negative", "neutral"], ["arrow_downward", "arrow_upward", "swap_horiz"],
@@ -438,7 +484,10 @@ def overview(store, data):
     header("Panoramica", "Controlla il saldo, le spese e le entrate dei tuoi conti.", store, data)
     month = period_selector("overview", data)
     income, expense, entries = metrics(data, month)
-    overview_hero(data, income, expense)
+    ok, preferences = safe_action(store.balance_preferences)
+    if not ok:
+        st.stop()
+    overview_hero(store, data, preferences, income, expense)
     trend, spending = st.columns([1.62, 1], gap="medium")
     with trend, st.container(key="flow_chart", border=True):
         section("Flusso di cassa", "Entrate e uscite negli ultimi 6 mesi del periodo")
@@ -766,6 +815,7 @@ def load_data(store):
 
 
 def main():
+    st.html(APP_DIR / "web_metadata.html", unsafe_allow_javascript=True)
     ok, config = safe_action(storage_config)
     if not ok:
         st.stop()
